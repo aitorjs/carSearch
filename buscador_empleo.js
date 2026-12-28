@@ -6,7 +6,7 @@
  *   1) jardinería, horticultura, viveros, agricultura y forestal
  *   2) puestos que no piden experiencia ni título
  *
- * Fuentes: Lanbide (datos abiertos, CC BY 4.0), Eurofirms, Iman y Bicolan.
+ * Fuentes: Lanbide (datos abiertos, CC BY 4.0), Eurofirms, Iman, Bicolan, Randstad y Adecco.
  *
  * Uso:
  *   node buscador_empleo.js            # busca, avisa y guarda el historial
@@ -43,6 +43,7 @@ const PUESTOS_BASICOS = [
 const INCLUIR_DISCAPACIDAD = false; // ofertas reservadas a personas con discapacidad
 const MAX_PAGINAS_EUROFIRMS = 6;
 const MAX_PAGINAS_IMAN = 30; // Iman no permite filtrar por URL conocida: listado estatal
+const MAX_PAGINAS_ADECCO = 60; // 10 ofertas por página, las más recientes de España
 const PAUSA_MS = 1000; // pausa entre peticiones, para no saturar las webs
 
 const ARCHIVO_HISTORIAL = path.join(__dirname, "vistos_empleo.json");
@@ -279,7 +280,89 @@ async function bicolan() {
   return { leidas: todas.length, ofertas };
 }
 
-const FUENTES = { Lanbide: lanbide, Eurofirms: eurofirms, Iman: iman, Bicolan: bicolan };
+// API que usa el buscador de adecco.com. No sabemos filtrar por provincia, así que
+// se revisan las ofertas más recientes de toda España.
+async function pedirAdecco(range) {
+  await esperar(PAUSA_MS);
+  const webs = INCLUIR_DISCAPACIDAD ? "adecco.es OR fundacionadecco.es" : "adecco.es";
+  const r = await fetch("https://www.adecco.com/api/data/jobs/summarized", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "text/plain;charset=UTF-8" },
+    signal: AbortSignal.timeout(60000),
+    body: JSON.stringify({
+      queryString: `&sort=PostedDate desc&fq=WebSiteName:(${webs})`,
+      filtersToDisplay: "",
+      range,
+      siteName: "adecco",
+      brand: "adecco",
+      countryCode: "ES",
+      languageCode: "es-ES",
+    }),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status} en la API de Adecco`);
+  return (await r.json()).jobs || [];
+}
+
+function ofertaAdecco(j) {
+  const exp = j.expDurationTitle || "";
+  const n = normalizar(exp);
+  let texto = "";
+  if (/sin experiencia|no requerid|no se requiere/.test(n)) texto = "Sin experiencia.";
+  else if (/\d.*(ano|mes)/.test(n) && !/menos de/.test(n)) texto = `Experiencia mínima: ${exp}.`;
+  return {
+    url: `https://www.adecco.com/es-es/ofertas-trabajo/jobId/${j.jobId}`,
+    titulo: limpiar(j.jobTitle),
+    lugar: limpiar(j.cityName || j.jobLocation),
+    texto: `${texto} ${limpiar(j.description)}`.trim(),
+    completa: true,
+    experiencia: exp,
+  };
+}
+
+async function adecco() {
+  const primera = await pedirAdecco(0);
+  // Averiguamos si "range" cuenta ofertas o páginas
+  const segunda = await pedirAdecco(1);
+  const ids = new Set(primera.map((j) => j.jobId));
+  const paso = segunda.filter((j) => ids.has(j.jobId)).length > primera.length / 2 ? 10 : 1;
+
+  const todas = new Map(primera.map((j) => [j.jobId, j]));
+  for (let i = 1; i < MAX_PAGINAS_ADECCO; i++) {
+    const antes = todas.size;
+    try {
+      for (const j of await pedirAdecco(i * paso)) todas.set(j.jobId, j);
+    } catch (error) {
+      console.warn(`[aviso] ${error.message}`);
+      break;
+    }
+    if (todas.size === antes) break;
+  }
+
+  const ofertas = [...todas.values()].map(ofertaAdecco).filter((o) => enZona(o.lugar));
+  if (PRUEBA) {
+    console.log(`  Adecco, experiencia en la zona: ${[...new Set(ofertas.map((o) => o.experiencia))].join(" / ")}`);
+    if (ofertas[0]) console.log(`  Adecco, abre este enlace para comprobarlo: ${ofertas[0].url}`);
+  }
+  return { leidas: todas.size, ofertas };
+}
+
+// Su robots.txt permite la página de provincia; no usar las URL con q-, os-, s-, ct- o jp-
+async function randstad() {
+  const url = "https://www.randstad.es/candidatos/ofertas-empleo/p-guipuzcoa/";
+  const html = await descargar(url);
+  const todas = extraerTarjetas(html, /randstad\.es\/candidatos\/ofertas-empleo\/oferta\/[^/]+$|randstad\.es\/candidatos\/ofertas-empleo\/oferta\/[^/]+\/$/, url);
+  const ofertas = todas.filter((o) => enZona(`${o.titulo} ${o.texto}`));
+  if (PRUEBA) {
+    console.log(`  Randstad, ejemplos de tarjeta:`);
+    for (const o of todas.slice(0, 3)) console.log(`    > ${o.texto.slice(0, 250)}`);
+    const $ = cheerio.load(html);
+    const paginas = new Set($('a[href*="p-guipuzcoa/pg-"], a[rel="next"]').map((_, a) => $(a).attr("href")).get());
+    console.log(`  Randstad, enlaces de paginación: ${[...paginas].join(" ") || "ninguno encontrado"}`);
+  }
+  return { leidas: todas.length, ofertas };
+}
+
+const FUENTES = { Lanbide: lanbide, Eurofirms: eurofirms, Iman: iman, Bicolan: bicolan, Randstad: randstad, Adecco: adecco };
 
 // ===================== HISTORIAL Y TELEGRAM =====================
 

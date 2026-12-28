@@ -5,7 +5,8 @@
   "description": "Busca en coches.net furgonetas tipo Nemo/Berlingo/Kangoo en Gipuzkoa y avisa por Telegram de las nuevas",
   "main": "buscador_furgonetas.js",
   "scripts": {
-    "buscar": "node buscador_furgonetas.js"
+    "buscar": "node buscador_furgonetas.js",
+    "prueba": "node buscador_empleo.js --prueba"
   },
   "dependencies": {
     "cheerio": "^1.0.0"
