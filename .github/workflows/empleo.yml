@@ -1,0 +1,49 @@
+name: Buscar ofertas de empleo
+
+on:
+  schedule:
+    - cron: "30 */3 * * *" # cada 3 horas, media hora después del de coches
+  workflow_dispatch:
+    inputs:
+      prueba:
+        description: "Solo probar (no envía ni guarda)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: empleo
+  cancel-in-progress: false
+
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - run: npm install
+
+      - name: Ejecutar el buscador
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node buscador_empleo.js ${{ inputs.prueba && '--prueba' || '' }}
+
+      - name: Guardar el historial
+        if: ${{ always() && !inputs.prueba }}
+        run: |
+          [ -f vistos_empleo.json ] || exit 0
+          git config user.name "buscador-empleo-bot"
+          git config user.email "actions@github.com"
+          git add vistos_empleo.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Actualizar historial de ofertas vistas"
+          git pull --rebase
+          git push
